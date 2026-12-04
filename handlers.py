@@ -7,6 +7,7 @@ Flows: /start → menu → guide / quiz / club / lesson
        escape_quiz → 12 questions → result → club / hunger test / protocol
 """
 import asyncio
+import html
 import json
 import logging
 import os
@@ -1338,9 +1339,9 @@ async def handle_tribute_purchase(tg_id: int, payload: dict) -> None:
 
     await notify_admin(
         f"💳 <b>Новая покупка на Tribute!</b>\n\n"
-        f"👤 {tg_info} (<code>{tg_id}</code>)\n"
-        f"📦 {product_title}\n"
-        f"💰 {amount_raw} ₽\n"
+        f"👤 {html.escape(str(tg_info))} (<code>{tg_id}</code>)\n"
+        f"📦 {html.escape(str(product_title))}\n"
+        f"💰 {html.escape(str(amount_raw))} ₽\n"
         f"{status}"
     )
 

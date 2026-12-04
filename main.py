@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -184,7 +185,7 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 async def _safe_handle(update: dict) -> None:
@@ -256,15 +257,21 @@ async def tribute_webhook(request: Request):
     try:
         body = await request.body()
 
-        # Верификация подписи Tribute (HMAC-SHA256 тела запроса)
-        if TRIBUTE_API_KEY:
-            signature = request.headers.get("trbt-signature", "")
-            expected = hmac.new(
-                TRIBUTE_API_KEY.encode(), body, hashlib.sha256
-            ).hexdigest()
-            if signature and not hmac.compare_digest(signature, expected):
-                # Предупреждение вместо отказа — алгоритм подписи уточним после первой покупки
-                logger.warning("tribute_webhook: signature mismatch (sig=%s expected=%s)", signature, expected)
+        # Верификация подписи Tribute (HMAC-SHA256 тела запроса) — строго fail-closed.
+        tribute_key = (os.environ.get("TRIBUTE_API_KEY") or TRIBUTE_API_KEY or "").strip()
+        if not tribute_key:
+            logger.warning("tribute_webhook: TRIBUTE_API_KEY не задан — запрос отклонён")
+            return JSONResponse({"ok": False}, status_code=403)
+        signature = (request.headers.get("trbt-signature") or "").strip()
+        expected = hmac.new(
+            tribute_key.encode("utf-8"), body, hashlib.sha256
+        ).hexdigest()
+        if not signature or not hmac.compare_digest(
+            signature.encode("utf-8", "surrogateescape"),
+            expected.encode("utf-8"),
+        ):
+            logger.warning("tribute_webhook: неверная или отсутствующая подпись — запрос отклонён")
+            return JSONResponse({"ok": False}, status_code=403)
 
         data = await request.json()
         logger.info("tribute_webhook payload: %s", data)
@@ -284,8 +291,9 @@ async def tribute_webhook(request: Request):
 
         if not tg_id:
             logger.warning("tribute_webhook: no telegram_id found. payload=%s", data)
+            safe_data = html.escape(json.dumps(data, ensure_ascii=False)[:1000])
             asyncio.create_task(handlers.notify_admin(
-                f"⚠️ <b>Tribute: покупка без telegram_id</b>\n\nPayload:\n<code>{data}</code>"
+                f"⚠️ <b>Tribute: покупка без telegram_id</b>\n\nPayload:\n<code>{safe_data}</code>"
             ))
             return JSONResponse({"ok": True})
 
@@ -331,19 +339,25 @@ async def track_options():
     return JSONResponse({}, headers=CORS_HEADERS)
 
 
+_SAFE_SOURCE_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+
+
 @app.post("/track")
 async def track(request: Request):
     try:
         data = await request.json()
-        event  = data.get("event", "")
-        label  = data.get("label", "")
-        source = (data.get("source") or "direct").lower()
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": True}, headers=CORS_HEADERS)
+        event  = str(data.get("event") or "")
+        label  = str(data.get("label") or "")
+        raw_source = str(data.get("source") or "direct").strip().lower()
+        source = raw_source if _SAFE_SOURCE_RE.match(raw_source) else "other"
         if event == "pageview":
             asyncio.create_task(_stats.incr_async("pv"))
             if source and source != "direct":
                 asyncio.create_task(_stats.incr_async(f"src:{source}"))
-        elif event == "click" and label:
-            friendly = LINK_LABELS.get(label, label)
+        elif event == "click" and label in LINK_LABELS:
+            friendly = LINK_LABELS[label]
             asyncio.create_task(_stats.incr_async(f"click:{friendly}"))
     except Exception as e:
         logger.warning("track event error: %s", e)
@@ -371,10 +385,11 @@ def _rows(d: dict, total: int, color: str) -> str:
     mx = max(d.values())
     out = ""
     for k, v in d.items():
+        safe_k = html.escape(str(k))
         out += (
             f'<div style="margin-bottom:10px">'
             f'<div style="display:flex;justify-content:space-between;font-size:13px">'
-            f'<span>{k}</span>'
+            f'<span>{safe_k}</span>'
             f'<span style="font-weight:600;color:{color}">{v}'
             f'<span style="color:#bbb;font-weight:400"> ({_pct(v,total)})</span></span>'
             f'</div>{_bar(v, mx, color)}</div>'
@@ -418,7 +433,7 @@ def _campaigns_block(campaigns_by_name: dict, entry_labels: dict) -> str:
         mx = max(entries.values()) or 1
         rows_html = ""
         for entry_key, cnt in sorted(entries.items(), key=lambda x: -x[1]):
-            label = entry_labels.get(entry_key, entry_key)
+            label = html.escape(str(entry_labels.get(entry_key, entry_key)))
             w = round(cnt / mx * 100)
             rows_html += (
                 f'<div style="margin-bottom:8px">'
@@ -431,13 +446,14 @@ def _campaigns_block(campaigns_by_name: dict, entry_labels: dict) -> str:
                 f'min-width:{min(w,3)}px"></div></div>'
                 f'</div>'
             )
+        safe_camp = html.escape(str(camp_name))
         cards_html += (
             f'<div style="background:#fff;border-radius:14px;padding:16px;'
             f'border:1.5px solid #eee;border-left:4px solid #f4956b">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;'
             f'margin-bottom:12px">'
             f'<span style="font-size:12px;font-weight:700;letter-spacing:1px;'
-            f'text-transform:uppercase;color:#f4956b">#{camp_name}</span>'
+            f'text-transform:uppercase;color:#f4956b">#{safe_camp}</span>'
             f'<span style="font-size:20px;font-weight:800;color:#1a1a1a">{total_clicks}</span>'
             f'</div>'
             f'{rows_html}'
@@ -1063,7 +1079,11 @@ function switchTab(name, btn) {{
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(request: Request, token: str = "", tab: str = "bot", period: str = "all"):
-    if token != DASHBOARD_TOKEN:
+    expected_token = (os.environ.get("DASHBOARD_TOKEN") or DASHBOARD_TOKEN or "").strip()
+    if not expected_token or not hmac.compare_digest(
+        (token or "").encode("utf-8", "surrogateescape"),
+        expected_token.encode("utf-8"),
+    ):
         return HTMLResponse("<h2 style='padding:40px;font-family:sans-serif'>403 — доступ запрещён</h2>", status_code=403)
     active_period = period if period in ("all", "today", "7d", "30d") else "all"
     active_tab = tab if tab in ("bot", "site", "products") else "bot"
@@ -1104,7 +1124,6 @@ async def dashboard(request: Request, token: str = "", tab: str = "bot", period:
         tb = traceback.format_exc()
         logger.error("dashboard render error: %s\n%s", e, tb)
         return HTMLResponse(
-            f"<pre style='padding:40px;font-family:monospace;font-size:13px'>"
-            f"<b>Dashboard render error:</b>\n{tb}</pre>",
+            "<h2 style='padding:40px;font-family:sans-serif'>500 — ошибка отображения дашборда</h2>",
             status_code=500,
         )

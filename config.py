@@ -22,7 +22,8 @@ HUNGER_LESSON_URL = os.environ.get("HUNGER_LESSON_URL", "https://t.me/tribute/ap
 CHANNEL_URL = "https://t.me/gogolevajuls"
 
 # Токен для доступа к дашборду аналитики: /dashboard?token=...
-DASHBOARD_TOKEN = os.environ.get("DASHBOARD_TOKEN", "change_me_in_railway")
+# Без небезопасного дефолта: пустая переменная = доступ закрыт (fail-closed).
+DASHBOARD_TOKEN = os.environ.get("DASHBOARD_TOKEN", "")
 
 # Tribute API ключ — для верификации входящих вебхуков
 TRIBUTE_API_KEY = os.environ.get("TRIBUTE_API_KEY", "")
